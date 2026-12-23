@@ -147,7 +147,7 @@ async function spawnNewAgent(env) {
 }
 
 // ── Task submission & routing ─────────────────────────────────────────────────
-async function handleTask(req, env) {
+async function handleTask(req, env, ctx) {
   if (!auth(req)) return json({ error: 'Unauthorized' }, 401)
 
   const body = await req.json()
@@ -166,7 +166,7 @@ async function handleTask(req, env) {
 
   if (!agent) {
     // Spawn new agent (async, fire & forget)
-    env.waitUntil(spawnNewAgent(env))
+    ctx.waitUntil(spawnNewAgent(env))
     return json({
       task_id: taskId,
       status: 'queued',
@@ -193,7 +193,7 @@ async function handleTask(req, env) {
 
   // Forward to agent (async)
   const taskPayload = { task_id: taskId, task_type, payload, complexity }
-  env.waitUntil(
+  ctx.waitUntil(
     fetch(`${agent.endpoint}/execute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-swarm-secret': SWARM_SECRET },
@@ -255,7 +255,7 @@ async function handleMetrics(env) {
 
 // ── Main handler ──────────────────────────────────────────────────────────────
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url)
     const path = url.pathname
 
@@ -265,7 +265,7 @@ export default {
       return json({ agents: results })
     }
     if (path === '/metrics') return handleMetrics(env)
-    if (path === '/task' && req.method === 'POST') return handleTask(req, env)
+    if (path === '/task' && req.method === 'POST') return handleTask(req, env, ctx)
     if (path === '/agent/heartbeat' && req.method === 'POST') return handleHeartbeat(req, env)
     if (path === '/spawn' && req.method === 'POST') {
       if (!auth(req)) return json({ error: 'Unauthorized' }, 401)
