@@ -22,16 +22,15 @@
  *   GET  /metrics      — Prime Token metrics
  */
 
-const SWARM_SECRET = 'holon-swarm-2026'
-const COOLIFY_TOKEN = '11|XEeSb5dSVT6ldvdg3pFn3oOvMROvSvtPlj5aUeI7b041f38c'
 const COOLIFY_URL   = 'https://coolify.ofshore.dev'
 const SUPABASE_URL  = 'https://blgdhfcosqjzrutncbbr.supabase.co'
-const SUPABASE_KEY  = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJsZ2RoZmNvc3FqenJ1dG5jYmJyIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3MjIyMzY5MiwiZXhwIjoyMDg3Nzk5NjkyfQ.SlJiVs4RskrFXGyWn3Kihk9OPzQsy7lRi6Xo_jPIivE'
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
-function auth(req) {
+function auth(req, env) {
+  const expected = env?.SWARM_SECRET
+  if (!expected) return false // fail closed: no secret configured
   const token = req.headers.get('x-swarm-secret') || req.headers.get('authorization')?.replace('Bearer ', '')
-  return token === SWARM_SECRET
+  return token === expected
 }
 
 // ── D1 helpers ────────────────────────────────────────────────────────────────
@@ -48,10 +47,11 @@ async function dbRun(env, sql, params = []) {
 }
 
 // ── Supabase helper ───────────────────────────────────────────────────────────
-async function supaRpc(fn, body) {
+async function supaRpc(env, fn, body) {
+  if (!env.SUPABASE_KEY) throw new Error('SUPABASE_KEY not set')
   const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
     method: 'POST',
-    headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}`, 'Content-Type': 'application/json' },
+    headers: { 'apikey': env.SUPABASE_KEY, 'Authorization': `Bearer ${env.SUPABASE_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   })
   return r.ok ? r.json() : null
@@ -100,23 +100,24 @@ async function spawnNewAgent(env) {
   }
 
   // Deploy a new mini-agent via Coolify API
+  if (!env.COOLIFY_TOKEN) return { spawned: false, reason: 'COOLIFY_TOKEN not set' }
   try {
     const projResp = await fetch(`${COOLIFY_URL}/api/v1/projects`, {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${COOLIFY_TOKEN}`, 'Content-Type': 'application/json' },
+      headers: { 'Authorization': `Bearer ${env.COOLIFY_TOKEN}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: `mini-agent-${Date.now()}`, description: 'Auto-spawned swarm agent' })
     })
     const { uuid: projUuid } = await projResp.json()
 
     const projDetail = await fetch(`${COOLIFY_URL}/api/v1/projects/${projUuid}`, {
-      headers: { 'Authorization': `Bearer ${COOLIFY_TOKEN}` }
+      headers: { 'Authorization': `Bearer ${env.COOLIFY_TOKEN}` }
     })
     const { environments } = await projDetail.json()
     const envUuid = environments[0]?.uuid
 
     const appResp = await fetch(`${COOLIFY_URL}/api/v1/applications/public`, {
       method: 'POST',
-      headers: { 'Authorization': `Bearer ${COOLIFY_TOKEN}`, 'Content-Type': 'application/json' },
+      headers: { 'Authorization': `Bearer ${env.COOLIFY_TOKEN}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         project_uuid: projUuid,
         environment_uuid: envUuid,
@@ -148,7 +149,7 @@ async function spawnNewAgent(env) {
 
 // ── Task submission & routing ─────────────────────────────────────────────────
 async function handleTask(req, env, ctx) {
-  if (!auth(req)) return json({ error: 'Unauthorized' }, 401)
+  if (!auth(req, env)) return json({ error: 'Unauthorized' }, 401)
 
   const body = await req.json()
   const { task_type = 'general', payload = {}, complexity = 'simple', priority = 1 } = body
@@ -196,7 +197,7 @@ async function handleTask(req, env, ctx) {
   ctx.waitUntil(
     fetch(`${agent.endpoint}/execute`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-swarm-secret': SWARM_SECRET },
+      headers: { 'Content-Type': 'application/json', 'x-swarm-secret': env.SWARM_SECRET },
       body: JSON.stringify(taskPayload)
     }).then(async (r) => {
       const status = r.ok ? 'done' : 'failed'
@@ -219,7 +220,7 @@ async function handleTask(req, env, ctx) {
 
 // ── Heartbeat ─────────────────────────────────────────────────────────────────
 async function handleHeartbeat(req, env) {
-  if (!auth(req)) return json({ error: 'Unauthorized' }, 401)
+  if (!auth(req, env)) return json({ error: 'Unauthorized' }, 401)
   const { agent_id, status, current_tasks, avg_ms, success_rate } = await req.json()
   await dbRun(env,
     `UPDATE agent_pool SET status = ?, current_tasks = ?, avg_ms = ?, success_rate = ?, last_heartbeat = datetime('now') WHERE id = ?`,
@@ -268,7 +269,7 @@ export default {
     if (path === '/task' && req.method === 'POST') return handleTask(req, env, ctx)
     if (path === '/agent/heartbeat' && req.method === 'POST') return handleHeartbeat(req, env)
     if (path === '/spawn' && req.method === 'POST') {
-      if (!auth(req)) return json({ error: 'Unauthorized' }, 401)
+      if (!auth(req, env)) return json({ error: 'Unauthorized' }, 401)
       const result = await spawnNewAgent(env)
       return json(result)
     }
